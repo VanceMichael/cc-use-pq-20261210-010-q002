@@ -4,6 +4,8 @@ import type { Frame, Header } from "../wire/frame.js";
 
 const seed = new Uint8Array(32);
 export const MAX_ENTRIES_PER_SHIFT = 5000;
+/** 一张阶段收据最多覆盖的普通凭证数（起始凭证、收据和封册不计入）。 */
+export const MAX_ORDINARY_PER_STAGE = 20;
 
 export function frameDigest(header: Header, plain: Uint8Array): Uint8Array {
   const identity = new Writer(14);

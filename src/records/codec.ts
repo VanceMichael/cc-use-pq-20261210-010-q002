@@ -83,6 +83,9 @@ export function decodeRecord(frame: Frame): Record {
     case codes.seal:
       record = { kind: "seal", count: reader.u32(), proof: reader.raw(32) };
       break;
+    case codes.stage:
+      record = { kind: "stage", count: reader.u32(), ordinal: reader.u32(), proof: reader.raw(32) };
+      break;
     default:
       if (kind < 128) {
         throw new FormatError("RECORD_KIND", "未知必读凭证类别");
@@ -123,6 +126,14 @@ export function encodeRecord(value: Record, revision: 1 | 2): { kind: number; by
         throw new FormatError("PROOF_LENGTH", "封册证明须为 32 字节");
       }
       writer.u32(value.count);
+      writer.raw(value.proof);
+      break;
+    case "stage":
+      if (value.proof.length !== 32) {
+        throw new FormatError("PROOF_LENGTH", "阶段收据摘要须为 32 字节");
+      }
+      writer.u32(value.count);
+      writer.u32(value.ordinal);
       writer.raw(value.proof);
       break;
     case "unlisted":

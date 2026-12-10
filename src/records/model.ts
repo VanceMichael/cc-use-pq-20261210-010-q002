@@ -39,12 +39,22 @@ export interface Seal {
   count: number;
   proof: Uint8Array;
 }
+/** 可在长作业册中途签发的阶段性收据；不结束作业册。 */
+export interface StageReceipt {
+  kind: "stage";
+  /** 本收据证明的前序凭证帧总数。 */
+  count: number;
+  /** 从 1 开始的阶段序号，后续收据必须接续。 */
+  ordinal: number;
+  /** 截至本收据的连续摘要。 */
+  proof: Uint8Array;
+}
 export interface Unlisted {
   kind: "unlisted";
   code: number;
   content: Uint8Array;
 }
-export type Record = Shift | Job | Correction | Void | Seal | Unlisted;
+export type Record = Shift | Job | Correction | Void | Seal | StageReceipt | Unlisted;
 export type EntryRecord = Job | Correction;
 
 export function checkIdentity(value: string, field: string): string {

@@ -7,16 +7,98 @@ export interface Receipt {
   revision: number;
   span: Span;
 }
-export interface Ticket {
+interface Revision {
   value: EntryRecord;
+  receipt: Receipt;
+}
+interface Ticket {
+  opened: Receipt;
+  revisions: Revision[];
+  voided?: Receipt;
+}
+export interface TicketView {
+  ticket: string;
   opened: Receipt;
   effective: Receipt;
-  voided?: Receipt;
+  voided: Receipt | null;
+  operation: EntryRecord["operation"];
+  plot: string;
+  areaMilli: number;
+  feeCents: number;
+  minutes: number;
+  note?: string;
+}
+export interface RegisterView {
+  station: string;
+  day: number;
+  operator: string;
+  totalCents: number;
+  activeTickets: number;
+  voidedTickets: number;
+  plots: { plot: string; areaMilli: number; minutes: number; feeCents: number }[];
+  tickets: TicketView[];
 }
 export const MAX_TICKETS_PER_SHIFT = 4000;
 
 function fail(code: string, ticket: string, reason: string): never {
   throw new FormatError(code, ticket + "：" + reason);
+}
+
+function currentRevision(state: Ticket): Revision {
+  return state.revisions[state.revisions.length - 1]!;
+}
+
+function revisionAt(state: Ticket, cutoff: number): Revision | undefined {
+  for (let index = state.revisions.length - 1; index >= 0; index--) {
+    const revision = state.revisions[index]!;
+    if (revision.receipt.sequence <= cutoff) {
+      return revision;
+    }
+  }
+  return undefined;
+}
+
+function changedAfter(state: Ticket, cutoff: number): boolean {
+  return state.opened.sequence > cutoff ||
+    currentRevision(state).receipt.sequence > cutoff ||
+    (state.voided !== undefined && state.voided.sequence > cutoff);
+}
+
+function summarize(shift: Shift, rows: TicketView[]): RegisterView {
+  const active = rows.filter(row => row.voided === null);
+  const plots = new Map<string, { areaMilli: number; minutes: number; feeCents: number }>();
+  for (const row of active) {
+    const aggregate = plots.get(row.plot) ?? { areaMilli: 0, minutes: 0, feeCents: 0 };
+    aggregate.areaMilli += row.areaMilli;
+    aggregate.minutes += row.minutes;
+    aggregate.feeCents += row.feeCents;
+    plots.set(row.plot, aggregate);
+  }
+  return {
+    station: shift.station,
+    day: shift.day,
+    operator: shift.operator,
+    totalCents: active.reduce((sum, row) => sum + row.feeCents, 0),
+    activeTickets: active.length,
+    voidedTickets: rows.length - active.length,
+    plots: [...plots].sort(([a], [b]) => a.localeCompare(b, "en")).map(([plot, totals]) => ({ plot, ...totals })),
+    tickets: [...rows].sort((a, b) => a.ticket.localeCompare(b.ticket, "en")),
+  };
+}
+
+function viewOf(value: EntryRecord, opened: Receipt, effective: Receipt, voided: Receipt | null): TicketView {
+  return {
+    ticket: value.ticket,
+    opened,
+    effective,
+    voided,
+    operation: value.operation,
+    plot: value.plot,
+    areaMilli: value.areaMilli,
+    feeCents: value.feeCents,
+    minutes: value.minutes,
+    ...(value.note !== undefined ? { note: value.note } : {}),
+  };
 }
 
 export class WorkRegister {
@@ -35,56 +117,60 @@ export class WorkRegister {
       if (this.entries.size >= MAX_TICKETS_PER_SHIFT) {
         fail("TICKET_LIMIT", value.ticket, "本册作业数超限");
       }
-      this.entries.set(value.ticket, { value, opened: receipt, effective: receipt });
+      this.entries.set(value.ticket, { opened: receipt, revisions: [{ value, receipt }] });
       return;
     }
-    if (!previous || previous.voided || value.previousSequence !== previous.effective.sequence) {
+    if (!previous || previous.voided || value.previousSequence !== currentRevision(previous).receipt.sequence) {
       fail("CORRECTION_REF", value.ticket, "更正必须指向仍有效的最近一张凭证");
     }
-    if (value.plot !== previous.value.plot || value.operation !== previous.value.operation) {
+    const effective = currentRevision(previous).value;
+    if (value.plot !== effective.plot || value.operation !== effective.operation) {
       fail("CORRECTION_SCOPE", value.ticket, "更正不能改变原地块或工种");
     }
-    this.entries.set(value.ticket, { value, opened: previous.opened, effective: receipt });
+    previous.revisions.push({ value, receipt });
   }
 
   cancel(value: Void, receipt: Receipt): void {
     const previous = this.entries.get(value.ticket);
-    if (!previous || previous.voided || value.previousSequence !== previous.effective.sequence) {
+    if (!previous || previous.voided || value.previousSequence !== currentRevision(previous).receipt.sequence) {
       fail("VOID_REF", value.ticket, "撤销必须指向仍有效的最近一张凭证");
     }
-    this.entries.set(value.ticket, { ...previous, voided: receipt });
+    previous.voided = receipt;
   }
 
-  summary() {
-    const active = [...this.entries.values()].filter(ticket => !ticket.voided);
-    const plots = new Map<string, { areaMilli: number; minutes: number; feeCents: number }>();
-    for (const { value } of active) {
-      const aggregate = plots.get(value.plot) ?? { areaMilli: 0, minutes: 0, feeCents: 0 };
-      aggregate.areaMilli += value.areaMilli;
-      aggregate.minutes += value.minutes;
-      aggregate.feeCents += value.feeCents;
-      plots.set(value.plot, aggregate);
+  /** 当前有效状态；完整封册入账时使用。 */
+  summary(): RegisterView {
+    const rows = [...this.entries.values()].map(state => {
+      const revision = currentRevision(state);
+      return viewOf(revision.value, state.opened, revision.receipt, state.voided ?? null);
+    });
+    return summarize(this.shift, rows);
+  }
+
+  /** 截止到某一张已确认凭证序号时，各作业的有效状态。 */
+  at(cutoff: number): RegisterView {
+    const rows: TicketView[] = [];
+    for (const state of this.entries.values()) {
+      const revision = revisionAt(state, cutoff);
+      if (!revision) {
+        continue;
+      }
+      const voided = state.voided && state.voided.sequence <= cutoff ? state.voided : null;
+      rows.push(viewOf(revision.value, state.opened, revision.receipt, voided));
     }
-    return {
-      station: this.shift.station,
-      day: this.shift.day,
-      operator: this.shift.operator,
-      totalCents: active.reduce((sum, entry) => sum + entry.value.feeCents, 0),
-      activeTickets: active.length,
-      voidedTickets: this.entries.size - active.length,
-      plots: [...plots].sort(([a], [b]) => a.localeCompare(b, "en")).map(([plot, totals]) => ({ plot, ...totals })),
-      tickets: [...this.entries].sort(([a], [b]) => a.localeCompare(b, "en")).map(([ticket, state]) => ({
-        ticket,
-        opened: state.opened,
-        effective: state.effective,
-        voided: state.voided ?? null,
-        operation: state.value.operation,
-        plot: state.value.plot,
-        areaMilli: state.value.areaMilli,
-        feeCents: state.value.feeCents,
-        minutes: state.value.minutes,
-        ...(state.value.note !== undefined ? { note: state.value.note } : {}),
-      })),
-    };
+    return summarize(this.shift, rows);
+  }
+
+  /** 在截止点之后仍有变化的作业：阶段之后暂收、尚未确认的视图。 */
+  pending(cutoff: number): RegisterView {
+    const rows: TicketView[] = [];
+    for (const state of this.entries.values()) {
+      if (!changedAfter(state, cutoff)) {
+        continue;
+      }
+      const revision = currentRevision(state);
+      rows.push(viewOf(revision.value, state.opened, revision.receipt, state.voided ?? null));
+    }
+    return summarize(this.shift, rows);
   }
 }

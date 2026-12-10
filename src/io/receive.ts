@@ -1,9 +1,10 @@
 import { createReadStream } from "node:fs";
-import { ArchiveReader, type AuditEvent, type ClosedShift } from "../audit/archive.js";
+import { ArchiveReader, type ArchiveOptions, type AuditEvent, type ClosedShift } from "../audit/archive.js";
 import { FormatError } from "../wire/bytes.js";
 
-export async function* receive(input: AsyncIterable<Uint8Array>): AsyncGenerator<AuditEvent, number> {
-  const reader = new ArchiveReader();
+export async function* receive(input: AsyncIterable<Uint8Array>,
+                                options?: ArchiveOptions): AsyncGenerator<AuditEvent, number> {
+  const reader = new ArchiveReader(options);
   for await (const chunk of input) {
     yield* reader.push(chunk);
   }
@@ -26,6 +27,11 @@ export async function comparisonInput(file: string): Promise<ComparisonInput> {
   let tickets = 0;
   for await (const event of receive(byteChunks(stream))) {
     if (event.kind === "notice") {
+      totalDiagnostics++;
+      continue;
+    }
+    if (event.kind === "recovered") {
+      // 断尾回收结果不是已封册，不能参与并列对读。
       totalDiagnostics++;
       continue;
     }

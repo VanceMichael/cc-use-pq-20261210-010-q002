@@ -72,6 +72,8 @@ class Converter {
       if (record.kind === "seal") {
         converted = issuer.seal(this.revision);
         this.issuers.delete(machine);
+      } else if (record.kind === "stage") {
+        converted = issuer.receipt(this.revision);
       } else {
         converted = issuer.write(record, this.revision);
       }

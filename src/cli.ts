@@ -7,7 +7,7 @@ import { auditDemo, exampleArchive } from "./demo/scenario.js";
 import { ReportTotals } from "./report/summary.js";
 import { comparisonInput, receive, byteChunks } from "./io/receive.js";
 import { compareArchives } from "./report/reconcile.js";
-import { originRows } from "./report/memo.js";
+import { originRows, recoveredRows } from "./report/memo.js";
 import { checkIdentity, checkShift } from "./records/model.js";
 import { recode } from "./io/recode.js";
 
@@ -17,6 +17,7 @@ const help = [
   "node dist/cli.js audit <文件>     流式核对文件，以逐行 JSON 输出",
   "node dist/cli.js compare <来件甲> <来件乙>  并列核对两份已封作业册",
   "node dist/cli.js trace <文件> <站点> <地块> [作业日]  查找入账凭证的位置",
+  "node dist/cli.js recover <文件>  回收断尾作业册，分别列出已确认、暂收与入账结果",
   "node dist/cli.js recode <来件> <新文件> <1|2>  无损转写凭证",
   "node dist/cli.js demo            展示跨站点凭证核对结果",
 ].join("\n");
@@ -33,7 +34,8 @@ async function audit(input: string): Promise<number> {
   async function report(events: AuditEvent[]) {
     for (const event of events) {
       const included = totals.accept(event);
-      await output(event.kind === "closed" ? { ...event, included } : event);
+      const extra = event.kind === "notice" ? {} : { included };
+      await output({ ...event, ...extra });
     }
   }
   for await (const chunk of createReadStream(input, { highWaterMark: 16384 })) {
@@ -61,6 +63,23 @@ async function compare(leftPath: string, rightPath: string): Promise<number> {
   return incomplete || differences.some(row => row.decision !== "exact" && row.decision !== "same-bill") ? 2 : 0;
 }
 
+async function recover(input: string): Promise<number> {
+  let count = 0;
+  let warnings = 0;
+  for await (const event of receive(byteChunks(createReadStream(input, { highWaterMark: 16384 })),
+    { recover: true })) {
+    if (event.kind === "notice") {
+      warnings++;
+    }
+    if (event.kind === "recovered") {
+      count++;
+    }
+    await output(event);
+  }
+  await output({ kind: "recover-totals", recovered: count, warnings });
+  return warnings ? 2 : count ? 0 : 3;
+}
+
 async function trace(file: string, station: string, plot: string, dayText?: string): Promise<number> {
   checkIdentity(station, "站点");
   checkIdentity(plot, "地块");
@@ -70,9 +89,17 @@ async function trace(file: string, station: string, plot: string, dayText?: stri
   }
   let warnings = 0;
   let count = 0;
-  for await (const event of receive(byteChunks(createReadStream(file, { highWaterMark: 16384 })))) {
+  for await (const event of receive(byteChunks(createReadStream(file, { highWaterMark: 16384 })),
+    { recover: true })) {
     if (event.kind === "notice") {
       warnings++;
+      continue;
+    }
+    if (event.kind === "recovered") {
+      for (const row of recoveredRows({ station, plot, day }, event)) {
+        await output({ kind: "inspected", ...row });
+        count++;
+      }
       continue;
     }
     for (const row of originRows({ station, plot, day }, event)) {
@@ -112,6 +139,9 @@ async function main(argv: string[]): Promise<number> {
   }
   if (action === "trace" && path && argv[2] && argv[3] && argv.length <= 5) {
     return trace(path, argv[2], argv[3], argv[4]);
+  }
+  if (action === "recover" && path && argv.length === 2) {
+    return recover(path);
   }
   if (action === "recode" && path && argv[2] && (argv[3] === "1" || argv[3] === "2") && argv.length === 4) {
     const result = await recode(path, argv[2], argv[3] === "1" ? 1 : 2);

@@ -19,6 +19,10 @@ export class ReportTotals {
       this.count(event);
       return false;
     }
+    if (event.kind === "recovered") {
+      // 断尾回收只供查验，不能形成正式账单。
+      return false;
+    }
     const key = [event.machine, event.bill.station, event.bill.day, event.proof].join(":");
     if (this.accepted.has(key)) {
       this.count({ kind: "notice", code: "DUPLICATE_SHIFT", detail: "本次汇总已计入相同作业册",
